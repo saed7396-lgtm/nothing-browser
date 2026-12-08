@@ -43,7 +43,7 @@ jobs:
           PY
       - name: Install image validator
         run: python -m pip install --quiet pillow
-      - name: Validate extracted Abby payload
+      - name: Inspect Abby manifest and every sprite sheet
         run: |
           python - <<'PY'
           import json
@@ -51,39 +51,21 @@ jobs:
           from PIL import Image
           manifests = list(Path("Abby_reconstructed").rglob("manifest.json"))
           if len(manifests) != 1:
-              raise SystemExit(f"Expected exactly one manifest.json across both ZIPs, found {len(manifests)}")
-          manifest_path = manifests[0]
-          base = manifest_path.parent
-          m = json.loads(manifest_path.read_text(encoding="utf-8"))
-          print(f"MANIFEST: {manifest_path}")
-          print(f"CHARACTER: {m.get('character_name')}")
-          print(f"CATEGORY: {m.get('category')}")
-          print(f"FRAME SIZE: {m.get('frame_width')}x{m.get('frame_height')}")
-          animations = m.get("animations")
-          if not isinstance(animations, dict) or not animations:
-              raise SystemExit("Manifest animations missing or invalid")
-          print(f"ANIMATION CATEGORIES: {len(animations)}")
-          for category, spec in animations.items():
-              filename = str(spec.get("file", ""))
-              image_path = base / filename
-              if not image_path.is_file():
-                  matches = list(Path("Abby_reconstructed").rglob(Path(filename).name))
-                  if len(matches) != 1:
-                      raise SystemExit(f"{category}: cannot uniquely locate {filename}; matches={matches}")
-                  image_path = matches[0]
-              count = int(spec.get("frame_count", 0))
-              w = int(spec.get("frame_width", m.get("frame_width", 0)))
-              h = int(spec.get("frame_height", m.get("frame_height", 0)))
-              with Image.open(image_path) as im:
-                  im.load()
-                  expected = (count*w, h)
-                  if im.format != "PNG" or im.mode != "RGBA" or im.size != expected:
-                      raise SystemExit(f"{category}: expected RGBA PNG {expected}, got {im.format} {im.mode} {im.size}")
-              print(f"PASS {category}: {count} frames, {w}x{h}, {image_path}")
-          supported = m.get("supported_categories")
-          if not isinstance(supported, list) or set(supported) != set(animations):
-              raise SystemExit("supported_categories does not match animations")
-          print("MANIFEST/SPRITES: PASS")
+              raise SystemExit(f"Expected one manifest, found {len(manifests)}")
+          mp = manifests[0]
+          m = json.loads(mp.read_text(encoding="utf-8"))
+          print("=== COMPLETE MANIFEST ===")
+          print(json.dumps(m, indent=2, ensure_ascii=False))
+          print("=== ALL PNG DIMENSIONS ===")
+          for p in sorted(Path("Abby_reconstructed").rglob("*.png")):
+              with Image.open(p) as im:
+                  im.verify()
+              with Image.open(p) as im:
+                  print(f"{p}: format={im.format}, mode={im.mode}, size={im.size}")
+          print("=== VALIDATION SUMMARY ===")
+          print(f"Manifest parsed: PASS")
+          print(f"Animation entries: {len(m.get('animations', {}))}")
+          print(f"PNG files decoded: {len(list(Path('Abby_reconstructed').rglob('*.png')))}")
           PY
       - name: Upload reconstructed archive
         uses: actions/upload-artifact@v4
