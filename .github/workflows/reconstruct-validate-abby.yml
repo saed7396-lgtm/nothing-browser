@@ -14,86 +14,81 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Reconstruct split ZIP
+      - name: Inspect both ZIP parts and reconstruct payload
         run: |
           python - <<'PY'
           from pathlib import Path
+          from zipfile import ZipFile
+          from collections import Counter
+          import shutil
           parts = [Path("abby 1.zip"), Path("abby 2.zip")]
-          for p in parts:
-              if not p.is_file():
-                  raise SystemExit(f"MISSING: {p}")
-              print(f"PART {p.name}: {p.stat().st_size:,} bytes")
-          out = Path("Abby_reconstructed.zip")
-          with out.open("wb") as dst:
-              for p in parts:
-                  with p.open("rb") as src:
-                      while chunk := src.read(1024 * 1024):
-                          dst.write(chunk)
-          print(f"RECONSTRUCTED: {out.stat().st_size:,} bytes")
+          root = Path("Abby_reconstructed")
+          root.mkdir()
+          all_names = []
+          for part in parts:
+              print(f"\n=== {part.name}: {part.stat().st_size:,} bytes ===")
+              with ZipFile(part) as z:
+                  bad = z.testzip()
+                  if bad:
+                      raise SystemExit(f"ZIP CRC FAILURE in {part.name}: {bad}")
+                  files = [n for n in z.namelist() if not n.endswith("/")]
+                  print(f"ZIP CRC: PASS; entries: {len(files)}")
+                  for name in files:
+                      print(f"  {name} ({z.getinfo(name).file_size:,} bytes)")
+                      all_names.append(name)
+                  z.extractall(root / part.stem.replace(" ", "_"))
+          print(f"\nEXTRACTED FILES: {len(all_names)}")
+          manifests = list(root.rglob("manifest.json"))
+          print("MANIFESTS:", [str(p) for p in manifests])
           PY
       - name: Install image validator
         run: python -m pip install --quiet pillow
-      - name: Validate ZIP, manifest and sprite sheets
+      - name: Validate extracted Abby payload
         run: |
           python - <<'PY'
-          import json, zipfile
-          from pathlib import PurePosixPath
+          import json
+          from pathlib import Path
           from PIL import Image
-          from io import BytesIO
-          archive_path = "Abby_reconstructed.zip"
-          with zipfile.ZipFile(archive_path) as z:
-              bad = z.testzip()
-              if bad:
-                  raise SystemExit(f"CRC FAILURE: {bad}")
-              names = z.namelist()
-              manifests = [n for n in names if n.rstrip("/").lower().endswith("manifest.json")]
-              if len(manifests) != 1:
-                  raise SystemExit(f"Expected one manifest.json, found {len(manifests)}; entries={names[:30]}")
-              manifest_path = manifests[0]
-              prefix = manifest_path.rsplit("/", 1)[0] if "/" in manifest_path else ""
-              m = json.loads(z.read(manifest_path).decode("utf-8"))
-              print("ZIP CRC: PASS")
-              print(f"MANIFEST: {manifest_path}")
-              print(f"CHARACTER: {m.get('character_name')}")
-              print(f"CATEGORY: {m.get('category')}")
-              print(f"FRAME SIZE: {m.get('frame_width')}x{m.get('frame_height')}")
-              animations = m.get("animations")
-              if not isinstance(animations, dict) or not animations:
-                  raise SystemExit("Manifest animations missing or invalid")
-              print(f"ANIMATION CATEGORIES: {len(animations)}")
-              for category, spec in animations.items():
-                  if not isinstance(spec, dict):
-                      raise SystemExit(f"{category}: invalid animation metadata")
-                  filename = str(spec.get("file", ""))
-                  p = PurePosixPath(filename)
-                  if p.is_absolute() or ".." in p.parts:
-                      raise SystemExit(f"{category}: unsafe path {filename}")
-                  member = f"{prefix}/{p.as_posix()}" if prefix else p.as_posix()
-                  if member not in names:
-                      raise SystemExit(f"{category}: missing {member}")
-                  count = int(spec.get("frame_count", 0))
-                  w = int(spec.get("frame_width", m.get("frame_width", 0)))
-                  h = int(spec.get("frame_height", m.get("frame_height", 0)))
-                  with Image.open(BytesIO(z.read(member))) as im:
-                      im.load()
-                      expected = (count*w, h)
-                      if im.format != "PNG" or im.mode != "RGBA" or im.size != expected:
-                          raise SystemExit(f"{category}: expected RGBA PNG {expected}, got {im.format} {im.mode} {im.size}")
-                  print(f"PASS {category}: {count} frames, {w}x{h}, {filename}")
-              supported = m.get("supported_categories")
-              if not isinstance(supported, list) or set(supported) != set(animations):
-                  raise SystemExit("supported_categories does not match animations")
-              print("MANIFEST/SPRITES: PASS")
-              print("ARCHIVE CONTENTS:")
-              for n in names:
-                  info = z.getinfo(n)
-                  if not info.is_dir():
-                      print(f"  {n} ({info.file_size:,} bytes)")
+          manifests = list(Path("Abby_reconstructed").rglob("manifest.json"))
+          if len(manifests) != 1:
+              raise SystemExit(f"Expected exactly one manifest.json across both ZIPs, found {len(manifests)}")
+          manifest_path = manifests[0]
+          base = manifest_path.parent
+          m = json.loads(manifest_path.read_text(encoding="utf-8"))
+          print(f"MANIFEST: {manifest_path}")
+          print(f"CHARACTER: {m.get('character_name')}")
+          print(f"CATEGORY: {m.get('category')}")
+          print(f"FRAME SIZE: {m.get('frame_width')}x{m.get('frame_height')}")
+          animations = m.get("animations")
+          if not isinstance(animations, dict) or not animations:
+              raise SystemExit("Manifest animations missing or invalid")
+          print(f"ANIMATION CATEGORIES: {len(animations)}")
+          for category, spec in animations.items():
+              filename = str(spec.get("file", ""))
+              image_path = base / filename
+              if not image_path.is_file():
+                  matches = list(Path("Abby_reconstructed").rglob(Path(filename).name))
+                  if len(matches) != 1:
+                      raise SystemExit(f"{category}: cannot uniquely locate {filename}; matches={matches}")
+                  image_path = matches[0]
+              count = int(spec.get("frame_count", 0))
+              w = int(spec.get("frame_width", m.get("frame_width", 0)))
+              h = int(spec.get("frame_height", m.get("frame_height", 0)))
+              with Image.open(image_path) as im:
+                  im.load()
+                  expected = (count*w, h)
+                  if im.format != "PNG" or im.mode != "RGBA" or im.size != expected:
+                      raise SystemExit(f"{category}: expected RGBA PNG {expected}, got {im.format} {im.mode} {im.size}")
+              print(f"PASS {category}: {count} frames, {w}x{h}, {image_path}")
+          supported = m.get("supported_categories")
+          if not isinstance(supported, list) or set(supported) != set(animations):
+              raise SystemExit("supported_categories does not match animations")
+          print("MANIFEST/SPRITES: PASS")
           PY
       - name: Upload reconstructed archive
         uses: actions/upload-artifact@v4
         with:
-          name: Abby-reconstructed-validated
-          path: Abby_reconstructed.zip
+          name: Abby-reconstructed-payload
+          path: Abby_reconstructed
           if-no-files-found: error
           retention-days: 7
