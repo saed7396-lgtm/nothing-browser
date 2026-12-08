@@ -1,0 +1,97 @@
+name: Reconstruct and validate Abby archive
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reconstruct split ZIP
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          parts = [Path("abby 1.zip"), Path("abby 2.zip")]
+          for p in parts:
+              if not p.is_file():
+                  raise SystemExit(f"MISSING: {p}")
+              print(f"PART {p.name}: {p.stat().st_size:,} bytes")
+          out = Path("Abby_reconstructed.zip")
+          with out.open("wb") as dst:
+              for p in parts:
+                  with p.open("rb") as src:
+                      while chunk := src.read(1024 * 1024):
+                          dst.write(chunk)
+          print(f"RECONSTRUCTED: {out.stat().st_size:,} bytes")
+          PY
+      - name: Validate ZIP, manifest and sprite sheets
+        run: |
+          python - <<'PY'
+          import json, zipfile
+          from pathlib import PurePosixPath
+          from PIL import Image
+          from io import BytesIO
+          archive_path = "Abby_reconstructed.zip"
+          with zipfile.ZipFile(archive_path) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"CRC FAILURE: {bad}")
+              names = z.namelist()
+              manifests = [n for n in names if n.rstrip("/").endswith("/manifest.json")]
+              if len(manifests) != 1:
+                  raise SystemExit(f"Expected one manifest.json, found {len(manifests)}")
+              manifest_path = manifests[0]
+              prefix = manifest_path.rsplit("/", 1)[0]
+              m = json.loads(z.read(manifest_path).decode("utf-8"))
+              print("ZIP CRC: PASS")
+              print(f"MANIFEST: {manifest_path}")
+              print(f"CHARACTER: {m.get('character_name')}")
+              print(f"CATEGORY: {m.get('category')}")
+              print(f"FRAME SIZE: {m.get('frame_width')}x{m.get('frame_height')}")
+              animations = m.get("animations")
+              if not isinstance(animations, dict) or not animations:
+                  raise SystemExit("Manifest animations missing or invalid")
+              print(f"ANIMATION CATEGORIES: {len(animations)}")
+              for category, spec in animations.items():
+                  if not isinstance(spec, dict):
+                      raise SystemExit(f"{category}: invalid animation metadata")
+                  filename = str(spec.get("file", ""))
+                  p = PurePosixPath(filename)
+                  if p.is_absolute() or ".." in p.parts:
+                      raise SystemExit(f"{category}: unsafe path {filename}")
+                  member = f"{prefix}/{p.as_posix()}"
+                  if member not in names:
+                      raise SystemExit(f"{category}: missing {member}")
+                  count = int(spec.get("frame_count", 0))
+                  w = int(spec.get("frame_width", m.get("frame_width", 0)))
+                  h = int(spec.get("frame_height", m.get("frame_height", 0)))
+                  with Image.open(BytesIO(z.read(member))) as im:
+                      im.load()
+                      expected = (count*w, h)
+                      if im.format != "PNG" or im.mode != "RGBA" or im.size != expected:
+                          raise SystemExit(f"{category}: expected RGBA PNG {expected}, got {im.format} {im.mode} {im.size}")
+                  print(f"PASS {category}: {count} frames, {w}x{h}, {filename}")
+              supported = m.get("supported_categories")
+              if not isinstance(supported, list) or set(supported) != set(animations):
+                  raise SystemExit("supported_categories does not match animations")
+              print("MANIFEST/SPRITES: PASS")
+              print("ARCHIVE CONTENTS:")
+              for n in names:
+                  info = z.getinfo(n)
+                  if not info.is_dir():
+                      print(f"  {n} ({info.file_size:,} bytes)")
+          PY
+      - name: Upload reconstructed archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: Abby-reconstructed-validated
+          path: Abby_reconstructed.zip
+          if-no-files-found: error
+          retention-days: 7
