@@ -19,6 +19,8 @@ EXPECTED = {
 }
 FRAME = 200
 errors, warnings, rows = [], [], []
+if sum(EXPECTED.values()) != 197:
+    errors.append(f"Validator manifest is incomplete: its listed frame counts total {sum(EXPECTED.values())}, but the established Pocket Familiar package requirement is 197. This run cannot certify the pack.")
 
 def report():
     total = sum(EXPECTED.values())
