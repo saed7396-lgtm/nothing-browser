@@ -25,10 +25,12 @@ jobs:
             -o ForestFairy.zip
           python .github/scripts/inspect_forestfairy.py
 
-      - name: Publish inspection report
+      - name: Publish report and source archive for deeper review
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: forestfairy-inspection-report
-          path: forestfairy-inspection-report.md
+          name: forestfairy-deep-review
+          path: |
+            forestfairy-inspection-report.md
+            ForestFairy.zip
           if-no-files-found: warn
